@@ -1,0 +1,39 @@
+{
+  "version": "v3.3.11",
+  "godotCppVersion": "v4.2.0",
+  "serverUrl": "https://ziva.sh",
+  "branch": "main",
+  "commit": "804b686",
+  "runtime": {
+    "linux-x64": {
+      "asset": "ziva-runtime-v3.3.11-linux-x64.tar.zst",
+      "sha256": "f9c92805bf6068c95c89c1549eb659ec999504ed600adb2647220c7a0ae527c0",
+      "size": 185803801
+    },
+    "linux-arm64": {
+      "asset": "ziva-runtime-v3.3.11-linux-arm64.tar.zst",
+      "sha256": "2516791c9dc971b7e2f0e09846f7e970e216fef75a873e534876387d1e265918",
+      "size": 179046267
+    },
+    "windows-x64": {
+      "asset": "ziva-runtime-v3.3.11-windows-x64.tar.zst",
+      "sha256": "1c382cc7e608ba2d94b689e82569278b82b51e224b94dbfb9ee2d68ff7bbafff",
+      "size": 200231958
+    },
+    "windows-arm64": {
+      "asset": "ziva-runtime-v3.3.11-windows-arm64.tar.zst",
+      "sha256": "86415a1c07aa3948c5fa279aed7ebeb4fb83f3ab5c8e45452f15944008c55fcf",
+      "size": 187004549
+    },
+    "macos-arm64": {
+      "asset": "ziva-runtime-v3.3.11-macos-arm64.tar.zst",
+      "sha256": "e79b7e074ae7d7933bece668cbedd2fde57aa0cdef4b118cfc9a22cf1784392a",
+      "size": 157056713
+    },
+    "macos-x64": {
+      "asset": "ziva-runtime-v3.3.11-macos-x64.tar.zst",
+      "sha256": "61adce90f74bdbd9b6038ba4d0c5017d7408d011f848690734fa9c0970c13fbf",
+      "size": 173577088
+    }
+  }
+}
