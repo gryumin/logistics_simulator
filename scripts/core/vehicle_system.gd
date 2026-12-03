@@ -204,8 +204,14 @@ func step_process_arrivals_and_loading(
 			continue
 
 		if v.route_id == -1:
+			if not v.cargo.is_empty() and v.current_node_id != -1:
+				var u_node := network.nodes[v.current_node_id]
+				var u_res := cargo_sys.unload_at_node(v, u_node, current_step, route_mgr, stats)
+				delivered_total += int(u_res["delivered"])
 			if v.cargo.is_empty():
 				v.state = SimTypes.VehicleState.IDLE_POOL
+				v.current_road_id = -1
+				v.target_node_id = -1
 			continue
 
 		var rt := route_mgr.get_route(v.route_id)

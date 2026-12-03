@@ -30,6 +30,8 @@ var preview_waypoints_km: PackedVector2Array = PackedVector2Array()
 var preview_proposal: SimTypes.RoadProposal = null
 
 var draft_route_nodes: Array[int] = []
+var draft_hover_path: Array[int] = []
+var route_edit_mode: bool = false
 var active_route_highlight_id: int = -1
 
 var _panning: bool = false
@@ -63,6 +65,7 @@ func _on_sim_reset() -> void:
 	preview_waypoints_km.clear()
 	preview_proposal = null
 	draft_route_nodes.clear()
+	draft_hover_path.clear()
 	rebuild_terrain_texture()
 	center_camera()
 	queue_redraw()
@@ -440,17 +443,52 @@ func _offset_polyline(poly_km: PackedVector2Array, offset_px: float) -> PackedVe
 
 
 func _draw_draft_route() -> void:
-	if draft_route_nodes.size() < 2:
-		return
-	for i in range(draft_route_nodes.size() - 1):
-		var u := draft_route_nodes[i]
-		var v := draft_route_nodes[i + 1]
-		var road := sim.network.get_active_road_between(u, v)
-		if road != null:
-			var pts := PackedVector2Array()
-			for p in road.polyline_km:
-				pts.append(km_to_px(p))
-			draw_polyline(pts, Color("#2DD4BF"), 5.8, true)
+	var draft_col := Color("#2DD4BF")
+	if active_route_highlight_id != -1 and sim != null:
+		var hl_rt := sim.route_mgr.get_route(active_route_highlight_id)
+		if hl_rt != null:
+			draft_col = hl_rt.color.lightened(0.25)
+
+	if draft_route_nodes.size() >= 2:
+		for i in range(draft_route_nodes.size() - 1):
+			var u := draft_route_nodes[i]
+			var v := draft_route_nodes[i + 1]
+			var road := sim.network.get_active_road_between(u, v)
+			if road != null:
+				var pts := PackedVector2Array()
+				for p in road.polyline_km:
+					pts.append(km_to_px(p))
+				draw_polyline(pts, draft_col, 6.2, true)
+
+	# Hover extension preview along active roads
+	if draft_hover_path.size() >= 2:
+		for i in range(draft_hover_path.size() - 1):
+			var u := draft_hover_path[i]
+			var v := draft_hover_path[i + 1]
+			var road := sim.network.get_active_road_between(u, v)
+			if road != null:
+				var pts := PackedVector2Array()
+				for p in road.polyline_km:
+					pts.append(km_to_px(p))
+				_draw_dashed_polyline(pts, Color(draft_col.r, draft_col.g, draft_col.b, 0.85), 4.5, 9.0, 6.0)
+
+	# Highlight direct neighbors of the last stop when editing a route
+	if route_edit_mode and not draft_route_nodes.is_empty():
+		var tail_id := draft_route_nodes[draft_route_nodes.size() - 1]
+		for edge in sim.network.active_adj.get(tail_id, []):
+			var to_nid := int(edge["to_node"])
+			var n_pos := km_to_px(sim.network.nodes[to_nid].pos_km)
+			draw_arc(n_pos, 17.5, 0.0, TAU, 28, Color("#2DD4BFAA"), 2.2)
+
+	# Numbered stop badges for draft_route_nodes
+	if route_edit_mode and not draft_route_nodes.is_empty():
+		var seen_counts := {}
+		for idx in range(draft_route_nodes.size()):
+			var nid := draft_route_nodes[idx]
+			var cnt: int = int(seen_counts.get(nid, 0))
+			seen_counts[nid] = cnt + 1
+			var pos := km_to_px(sim.network.nodes[nid].pos_km) + Vector2(-14.0, 14.0 + float(cnt) * 14.0)
+			_draw_pill_label(pos, str(idx + 1), Color("#0F766EE8"), Color.WHITE, 10)
 
 
 func _draw_road_preview() -> void:

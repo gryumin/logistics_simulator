@@ -16,6 +16,7 @@ signal node_activated(node: SimTypes.NodeData)
 signal incident_started(segment: SimTypes.RoadSegmentData)
 signal incident_ended(segment: SimTypes.RoadSegmentData)
 signal route_changed(route: SimTypes.RouteData)
+signal route_deleted(route_id: int)
 signal cargo_delivered(count: int)
 signal collapse_occurred(step: int, node_id: int)
 signal phase_changed(is_design_phase: bool)
@@ -198,6 +199,13 @@ func update_route_cmd(route_id: int, node_ids: Array[int]) -> Dictionary:
 	})
 
 
+func delete_route_cmd(route_id: int) -> Dictionary:
+	return submit_command({
+		"type": "delete_route",
+		"route_id": route_id,
+	})
+
+
 func assign_vehicle_cmd(vehicle_id: int, route_id: int) -> Dictionary:
 	return submit_command({
 		"type": "assign_vehicle",
@@ -364,6 +372,25 @@ func _execute_command(cmd: Dictionary) -> Dictionary:
 			stats.log_event(step_count, "%s обновлён (v%d)." % [rt.name, rt.version])
 			route_changed.emit(rt)
 			return {"ok": true, "error": "", "route": rt, "rebuild_paths": true}
+
+		"delete_route":
+			var rid := int(cmd["route_id"])
+			var rt := route_mgr.get_route(rid)
+			if rt == null:
+				return {"ok": false, "error": "Маршрут не найден."}
+			var assigned_ids: Array[int] = rt.vehicle_ids.duplicate()
+			for vid in assigned_ids:
+				var veh := vehicle_sys.get_vehicle(vid)
+				if veh != null:
+					vehicle_sys.unassign_vehicle(veh, route_mgr)
+			var del_res: Dictionary = route_mgr.delete_route(rid)
+			if not bool(del_res["ok"]):
+				return del_res
+			route_mgr.rebuild_service_graph(network, params)
+			cargo_sys.recalculate_all_queue_paths(network, route_mgr)
+			stats.log_event(step_count, "%s удалён." % String(del_res["route_name"]))
+			route_deleted.emit(rid)
+			return {"ok": true, "error": "", "rebuild_paths": true}
 
 		"assign_vehicle":
 			var vid := int(cmd["vehicle_id"])

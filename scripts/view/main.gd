@@ -47,6 +47,17 @@ var _right_tabs: TabContainer
 var _metrics_toggle_btn: Button
 var _mini_chart: MiniChart
 var _metrics_text: RichTextLabel
+var _new_rt_btn: Button
+var _route_editor_card: PanelContainer
+var _ed_swatch: ColorRect
+var _ed_title: Label
+var _ed_stops_vbox: VBoxContainer
+var _ed_status_lbl: Label
+var _ed_bridge_btn: Button
+var _ed_auto_assign_chk: CheckBox
+var _ed_save_btn: Button
+var _ed_delete_btn: Button
+var _bottom_delete_rt_btn: Button
 var _routes_vbox: VBoxContainer
 var _inspector_text: RichTextLabel
 var _log_text: RichTextLabel
@@ -168,6 +179,12 @@ func _connect_signals() -> void:
 	sim.road_confirmed.connect(func(_r): _refresh_all_ui())
 	sim.road_commissioned.connect(func(_r): _refresh_all_ui())
 	sim.route_changed.connect(func(_rt): _refresh_routes_panel())
+	sim.route_deleted.connect(func(rid):
+		if editing_route_id == rid:
+			_cancel_current_draft()
+		_refresh_routes_panel()
+		map_view.queue_redraw()
+	)
 	sim.phase_changed.connect(func(_d): _refresh_all_ui())
 	sim.command_rejected.connect(_show_toast)
 	sim.collapse_occurred.connect(_on_collapse_occurred)
@@ -210,8 +227,13 @@ func _set_mode(new_mode: int) -> void:
 	_cancel_current_draft()
 	for m_key in _mode_buttons.keys():
 		(_mode_buttons[m_key] as Button).button_pressed = (int(m_key) == mode)
+	map_view.route_edit_mode = (mode == ToolMode.EDIT_ROUTE)
 	_route_action_bar.visible = (mode == ToolMode.EDIT_ROUTE)
+	if mode == ToolMode.EDIT_ROUTE and _right_tabs != null:
+		_right_tabs.current_tab = 1
+	_refresh_route_editor()
 	_update_bottom_hint()
+	map_view.queue_redraw()
 
 
 func _cancel_current_draft() -> void:
@@ -221,13 +243,39 @@ func _cancel_current_draft() -> void:
 	map_view.preview_from_node = -1
 	map_view.preview_waypoints_km.clear()
 	map_view.preview_proposal = null
-	if mode != ToolMode.EDIT_ROUTE:
-		editing_route_id = -1
-		draft_route_nodes.clear()
-		map_view.draft_route_nodes.clear()
-		map_view.active_route_highlight_id = -1
+	editing_route_id = -1
+	draft_route_nodes.clear()
+	map_view.draft_route_nodes.clear()
+	map_view.draft_hover_path.clear()
+	map_view.active_route_highlight_id = -1
+	_refresh_route_editor()
 	_update_bottom_hint()
 	map_view.queue_redraw()
+
+
+func _begin_edit_route(route_id: int) -> void:
+	var rt := sim.route_mgr.get_route(route_id)
+	if rt == null:
+		return
+	if mode != ToolMode.EDIT_ROUTE:
+		_set_mode(ToolMode.EDIT_ROUTE)
+	editing_route_id = rt.id
+	draft_route_nodes = rt.node_ids.duplicate()
+	map_view.draft_route_nodes = draft_route_nodes.duplicate()
+	map_view.draft_hover_path.clear()
+	map_view.active_route_highlight_id = rt.id
+	if _right_tabs != null:
+		_right_tabs.current_tab = 1
+	_refresh_route_editor()
+	_update_bottom_hint()
+	map_view.queue_redraw()
+
+
+func _exit_route_editor() -> void:
+	var keep_tab := _right_tabs.current_tab if _right_tabs != null else 1
+	_set_mode(ToolMode.INSPECT)
+	if _right_tabs != null:
+		_right_tabs.current_tab = keep_tab
 
 
 func _on_map_node_clicked(node_id: int, button_index: int) -> void:
@@ -267,11 +315,7 @@ func _on_map_node_clicked(node_id: int, button_index: int) -> void:
 
 	if mode == ToolMode.EDIT_ROUTE:
 		if button_index == MOUSE_BUTTON_RIGHT:
-			if not draft_route_nodes.is_empty():
-				draft_route_nodes.pop_back()
-				map_view.draft_route_nodes = draft_route_nodes.duplicate()
-				_update_bottom_hint()
-				map_view.queue_redraw()
+			_pop_last_draft_stop()
 			return
 
 		if draft_route_nodes.is_empty():
@@ -280,13 +324,33 @@ func _on_map_node_clicked(node_id: int, button_index: int) -> void:
 			var prev := draft_route_nodes[draft_route_nodes.size() - 1]
 			if prev == node_id:
 				return
-			if sim.network.get_active_road_between(prev, node_id) == null:
-				_show_toast("Между N%d и N%d нет действующей дороги." % [prev, node_id])
-				return
-			draft_route_nodes.append(node_id)
-		map_view.draft_route_nodes = draft_route_nodes.duplicate()
-		_update_bottom_hint()
-		map_view.queue_redraw()
+			if sim.network.get_active_road_between(prev, node_id) != null:
+				draft_route_nodes.append(node_id)
+			else:
+				var path: Array[int] = sim.route_mgr.find_active_road_path(prev, node_id, sim.network)
+				if path.size() >= 2:
+					for k in range(1, path.size()):
+						draft_route_nodes.append(path[k])
+				else:
+					_show_toast("Узел N%d не соединён действующими дорогами с N%d." % [node_id, prev])
+					return
+		_sync_draft_route_visuals()
+
+
+func _pop_last_draft_stop() -> void:
+	if not draft_route_nodes.is_empty():
+		draft_route_nodes.pop_back()
+		_sync_draft_route_visuals()
+	elif editing_route_id != -1:
+		_cancel_current_draft()
+
+
+func _sync_draft_route_visuals() -> void:
+	map_view.draft_route_nodes = draft_route_nodes.duplicate()
+	_recompute_route_hover_preview(map_view.hovered_node_id)
+	_refresh_route_editor()
+	_update_bottom_hint()
+	map_view.queue_redraw()
 
 
 func _on_map_road_clicked(road_id: int) -> void:
@@ -296,6 +360,11 @@ func _on_map_road_clicked(road_id: int) -> void:
 		_right_tabs.current_tab = 2
 		_refresh_metrics_and_inspector()
 		map_view.queue_redraw()
+	elif mode == ToolMode.EDIT_ROUTE and draft_route_nodes.is_empty() and road_id >= 0 and road_id < sim.network.roads.size():
+		var r := sim.network.roads[road_id]
+		var rts := sim.route_mgr.get_routes_on_road(r.node_a, r.node_b)
+		if not rts.is_empty():
+			_begin_edit_route(rts[0].id)
 
 
 func _on_map_terrain_clicked(pos_km: Vector2, button_index: int) -> void:
@@ -310,6 +379,8 @@ func _on_map_terrain_clicked(pos_km: Vector2, button_index: int) -> void:
 		if pos_km.x >= 0.0 and pos_km.y >= 0.0 and pos_km.x <= sim.terrain.map_width_km and pos_km.y <= sim.terrain.map_height_km:
 			build_waypoints_km.append(pos_km)
 			_recompute_road_preview(-1, pos_km)
+	elif mode == ToolMode.EDIT_ROUTE and button_index == MOUSE_BUTTON_RIGHT:
+		_pop_last_draft_stop()
 	elif mode == ToolMode.INSPECT and button_index == MOUSE_BUTTON_LEFT:
 		map_view.selected_node_id = -1
 		map_view.selected_road_id = -1
@@ -320,6 +391,24 @@ func _on_map_terrain_clicked(pos_km: Vector2, button_index: int) -> void:
 func _on_map_hover_changed(hovered_nid: int, pos_km: Vector2) -> void:
 	if mode == ToolMode.BUILD_ROAD and build_start_node != -1:
 		_recompute_road_preview(hovered_nid, pos_km)
+	elif mode == ToolMode.EDIT_ROUTE:
+		_recompute_route_hover_preview(hovered_nid)
+		map_view.queue_redraw()
+
+
+func _recompute_route_hover_preview(hovered_nid: int) -> void:
+	map_view.draft_hover_path.clear()
+	if mode != ToolMode.EDIT_ROUTE or draft_route_nodes.is_empty() or hovered_nid == -1:
+		return
+	var tail := draft_route_nodes[draft_route_nodes.size() - 1]
+	if hovered_nid == tail:
+		return
+	if sim.network.get_active_road_between(tail, hovered_nid) != null:
+		map_view.draft_hover_path = [tail, hovered_nid]
+	else:
+		var path: Array[int] = sim.route_mgr.find_active_road_path(tail, hovered_nid, sim.network)
+		if path.size() >= 2:
+			map_view.draft_hover_path = path
 
 
 func _recompute_road_preview(hovered_nid: int, pos_km: Vector2) -> void:
@@ -364,28 +453,41 @@ func _update_bottom_hint() -> void:
 	if mode == ToolMode.EDIT_ROUTE:
 		var stops_str := " → ".join(draft_route_nodes.map(func(id): return "N%d" % id))
 		var prefix := ("Маршрут #%d: " % editing_route_id) if editing_route_id != -1 else "Новый маршрут: "
-		_bottom_label.text = prefix + (stops_str if stops_str != "" else "выберите узлы")
+		_bottom_label.text = prefix + (stops_str if stops_str != "" else "выберите узлы или кликните по маршруту")
 
 
 func _on_save_route_pressed() -> void:
 	if draft_route_nodes.size() < 2:
 		_show_toast("Выберите не менее 2 узлов для маршрута.")
 		return
+	var creating := (editing_route_id == -1)
 	var res: Dictionary
-	if editing_route_id == -1:
+	if creating:
 		res = sim.create_route_cmd(draft_route_nodes)
 	else:
 		res = sim.update_route_cmd(editing_route_id, draft_route_nodes)
 	if bool(res.get("ok", false)):
-		editing_route_id = -1
-		draft_route_nodes.clear()
-		map_view.draft_route_nodes.clear()
-		map_view.active_route_highlight_id = -1
-		_update_bottom_hint()
+		if creating and _ed_auto_assign_chk != null and _ed_auto_assign_chk.button_pressed:
+			var created_rt: SimTypes.RouteData = res.get("route", null)
+			if created_rt != null:
+				var idle := sim.vehicle_sys.get_idle_vehicles()
+				if not idle.is_empty():
+					sim.assign_vehicle_cmd(idle[0].id, created_rt.id)
+		_cancel_current_draft()
 		_refresh_routes_panel()
-		map_view.queue_redraw()
 	else:
 		_show_toast(String(res.get("error", "Ошибка сохранения маршрута.")))
+
+
+func _on_delete_route_pressed(route_id: int) -> void:
+	var res := sim.delete_route_cmd(route_id)
+	if not bool(res.get("ok", false)):
+		_show_toast(String(res.get("error", "Не удалось удалить маршрут.")))
+		return
+	if editing_route_id == route_id:
+		_cancel_current_draft()
+	_refresh_routes_panel()
+	map_view.queue_redraw()
 
 
 func _on_speed_selected(speed: float) -> void:
@@ -488,17 +590,23 @@ func _refresh_routes_panel() -> void:
 		header.add_child(title)
 		box.add_child(header)
 
+		var total_km := 0.0
+		for i in range(rt.node_ids.size() - 1):
+			var rd := sim.network.get_active_road_between(rt.node_ids[i], rt.node_ids[i + 1])
+			if rd != null:
+				total_km += rd.length_km
+
 		var stops_lbl := Label.new()
-		stops_lbl.text = " → ".join(rt.node_ids.map(func(id): return "N%d" % id))
+		stops_lbl.text = "%s · %.1f км" % [" → ".join(rt.node_ids.map(func(id): return "N%d" % id)), total_km]
 		stops_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		stops_lbl.add_theme_font_size_override("font_size", 12)
 		stops_lbl.add_theme_color_override("font_color", UITheme.TEXT_MUTED)
 		box.add_child(stops_lbl)
 
 		var btns := HBoxContainer.new()
-		btns.add_theme_constant_override("separation", 6)
+		btns.add_theme_constant_override("separation", 5)
 		var add_v := Button.new()
-		add_v.text = "+ Грузовик"
+		add_v.text = "+ Машина"
 		add_v.pressed.connect(func():
 			var idle := sim.vehicle_sys.get_idle_vehicles()
 			if idle.is_empty():
@@ -519,18 +627,156 @@ func _refresh_routes_panel() -> void:
 
 		var edit_btn := Button.new()
 		edit_btn.text = "Изменить"
-		edit_btn.pressed.connect(func():
-			_set_mode(ToolMode.EDIT_ROUTE)
-			editing_route_id = rt.id
-			draft_route_nodes = rt.node_ids.duplicate()
-			map_view.draft_route_nodes = draft_route_nodes.duplicate()
-			map_view.active_route_highlight_id = rt.id
-			_update_bottom_hint()
-			map_view.queue_redraw()
-		)
+		edit_btn.pressed.connect(func(): _begin_edit_route(rt.id))
 		btns.add_child(edit_btn)
+
+		var del_btn := Button.new()
+		del_btn.text = "Удалить"
+		del_btn.pressed.connect(func(): _on_delete_route_pressed(rt.id))
+		btns.add_child(del_btn)
 		box.add_child(btns)
 		_routes_vbox.add_child(card)
+
+
+func _refresh_route_editor() -> void:
+	if _route_editor_card == null:
+		return
+	var active := (mode == ToolMode.EDIT_ROUTE)
+	_route_editor_card.visible = active
+	if _new_rt_btn != null:
+		_new_rt_btn.visible = not active
+	if _bottom_delete_rt_btn != null:
+		_bottom_delete_rt_btn.visible = (editing_route_id != -1)
+	if not active:
+		return
+
+	if editing_route_id != -1:
+		var rt := sim.route_mgr.get_route(editing_route_id)
+		if rt != null:
+			_ed_swatch.color = rt.color
+			_ed_title.text = "%s (v%d)" % [rt.name, rt.version]
+		_ed_save_btn.text = "Сохранить"
+		_ed_delete_btn.visible = true
+		_ed_auto_assign_chk.visible = false
+	else:
+		_ed_swatch.color = Color("#2DD4BF")
+		_ed_title.text = "Новый маршрут"
+		_ed_save_btn.text = "Создать"
+		_ed_delete_btn.visible = false
+		_ed_auto_assign_chk.visible = true
+
+	for child in _ed_stops_vbox.get_children():
+		child.queue_free()
+
+	if draft_route_nodes.is_empty():
+		var hint := Label.new()
+		hint.text = "Кликните узлы на карте (или по маршруту для редактирования)"
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint.add_theme_font_size_override("font_size", 11)
+		hint.add_theme_color_override("font_color", UITheme.TEXT_MUTED)
+		_ed_stops_vbox.add_child(hint)
+	else:
+		for i in range(draft_route_nodes.size()):
+			var nid := draft_route_nodes[i]
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 4)
+			var n := sim.network.nodes[nid]
+			var cl := (" · " + sim.network.clusters[n.cluster_id].name) if n.cluster_id != -1 else ""
+			var lbl := Label.new()
+			lbl.text = "%d. %s%s" % [i + 1, n.label, cl]
+			lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			lbl.add_theme_font_size_override("font_size", 12)
+			row.add_child(lbl)
+
+			var idx := i
+			var up_b := Button.new()
+			up_b.text = "↑"
+			up_b.disabled = (i == 0)
+			up_b.pressed.connect(func():
+				var tmp := draft_route_nodes[idx - 1]
+				draft_route_nodes[idx - 1] = draft_route_nodes[idx]
+				draft_route_nodes[idx] = tmp
+				_sync_draft_route_visuals()
+			)
+			row.add_child(up_b)
+
+			var dn_b := Button.new()
+			dn_b.text = "↓"
+			dn_b.disabled = (i == draft_route_nodes.size() - 1)
+			dn_b.pressed.connect(func():
+				var tmp := draft_route_nodes[idx + 1]
+				draft_route_nodes[idx + 1] = draft_route_nodes[idx]
+				draft_route_nodes[idx] = tmp
+				_sync_draft_route_visuals()
+			)
+			row.add_child(dn_b)
+
+			var rm_b := Button.new()
+			rm_b.text = "×"
+			rm_b.pressed.connect(func():
+				_remove_draft_stop(idx)
+			)
+			row.add_child(rm_b)
+			_ed_stops_vbox.add_child(row)
+
+	var err := sim.route_mgr.validate_route_nodes(draft_route_nodes, sim.network)
+	if err == "":
+		var len_km := 0.0
+		var time_min := 0.0
+		for i in range(draft_route_nodes.size() - 1):
+			var rd := sim.network.get_active_road_between(draft_route_nodes[i], draft_route_nodes[i + 1])
+			if rd != null:
+				len_km += rd.length_km
+				time_min += (rd.nominal_time_ab_h if rd.node_a == draft_route_nodes[i] else rd.nominal_time_ba_h) * 60.0
+		_ed_status_lbl.text = "Готово · %.1f км · ~%.1f мин" % [len_km, time_min]
+		_ed_status_lbl.add_theme_color_override("font_color", UITheme.ACCENT_TEAL)
+		_ed_save_btn.disabled = false
+		_ed_bridge_btn.visible = false
+	else:
+		_ed_status_lbl.text = err
+		_ed_status_lbl.add_theme_color_override("font_color", UITheme.ACCENT_AMBER if draft_route_nodes.size() < 2 else UITheme.ACCENT_RED)
+		_ed_save_btn.disabled = true
+		_ed_bridge_btn.visible = (draft_route_nodes.size() >= 2)
+
+
+func _remove_draft_stop(idx: int) -> void:
+	if idx < 0 or idx >= draft_route_nodes.size():
+		return
+	var prev_id := draft_route_nodes[idx - 1] if idx > 0 else -1
+	var next_id := draft_route_nodes[idx + 1] if idx + 1 < draft_route_nodes.size() else -1
+	draft_route_nodes.remove_at(idx)
+	if prev_id != -1 and next_id != -1:
+		if prev_id == next_id:
+			draft_route_nodes.remove_at(idx)
+		elif sim.network.get_active_road_between(prev_id, next_id) == null:
+			var bridge: Array[int] = sim.route_mgr.find_active_road_path(prev_id, next_id, sim.network)
+			if bridge.size() >= 3:
+				for k in range(1, bridge.size() - 1):
+					draft_route_nodes.insert(idx + k - 1, bridge[k])
+	_sync_draft_route_visuals()
+
+
+func _auto_bridge_draft_stops() -> void:
+	if draft_route_nodes.size() < 2:
+		return
+	var rebuilt: Array[int] = [draft_route_nodes[0]]
+	for i in range(1, draft_route_nodes.size()):
+		var u := rebuilt[rebuilt.size() - 1]
+		var v := draft_route_nodes[i]
+		if u == v:
+			continue
+		if sim.network.get_active_road_between(u, v) != null:
+			rebuilt.append(v)
+		else:
+			var path: Array[int] = sim.route_mgr.find_active_road_path(u, v, sim.network)
+			if path.size() >= 2:
+				for k in range(1, path.size()):
+					rebuilt.append(path[k])
+			else:
+				_show_toast("Нет пути по дорогам между N%d и N%d." % [u, v])
+				return
+	draft_route_nodes = rebuilt
+	_sync_draft_route_visuals()
 
 
 func _refresh_metrics_and_inspector() -> void:
@@ -615,6 +861,8 @@ func _refresh_metrics_and_inspector() -> void:
 			if seg.is_incident:
 				inc_cnt += 1
 		var status_s := "Действует" if r.status == SimTypes.RoadStatus.ACTIVE else ("Строится (ост. %d мин)" % r.remaining_build_steps)
+		var rts_on := sim.route_mgr.get_routes_on_road(r.node_a, r.node_b)
+		var rts_str := ", ".join(rts_on.map(func(rt): return rt.name)) if not rts_on.is_empty() else "—"
 		_inspector_text.text = (
 			"[b]Дорога #%d (N%d – N%d)[/b]\n" +
 			"Статус: %s (неразрушимая)\n" +
@@ -624,6 +872,7 @@ func _refresh_metrics_and_inspector() -> void:
 			"Текущий вес A→B / B→A: %.2f / %.2f мин\n" +
 			"Мост: %s\n" +
 			"Тоннель: %s\n" +
+			"Маршруты: %s\n" +
 			"Активных инцидентов: %d"
 		) % [
 			r.id, r.node_a, r.node_b, status_s, r.length_km, r.segments.size(), r.cost_equiv,
@@ -632,6 +881,7 @@ func _refresh_metrics_and_inspector() -> void:
 			NetworkModel.compute_directed_weight(r, r.node_b, sim.params) * 60.0,
 			"Да (%.2f км)" % r.max_bridge_run_km if r.has_bridge else "Нет",
 			"Да (%.2f км)" % r.max_tunnel_run_km if r.has_tunnel else "Нет",
+			rts_str,
 			inc_cnt
 		]
 	else:
@@ -841,17 +1091,104 @@ func _build_ui() -> void:
 	routes_tab.add_theme_constant_override("separation", 8)
 	_right_tabs.add_child(routes_tab)
 
-	var new_rt_btn := Button.new()
-	new_rt_btn.text = "+ Новый маршрут"
-	UITheme.style_primary_button(new_rt_btn)
-	new_rt_btn.pressed.connect(func():
+	_new_rt_btn = Button.new()
+	_new_rt_btn.text = "+ Новый маршрут"
+	UITheme.style_primary_button(_new_rt_btn)
+	_new_rt_btn.pressed.connect(func():
 		_set_mode(ToolMode.EDIT_ROUTE)
-		editing_route_id = -1
-		draft_route_nodes.clear()
-		map_view.draft_route_nodes.clear()
-		_update_bottom_hint()
 	)
-	routes_tab.add_child(new_rt_btn)
+	routes_tab.add_child(_new_rt_btn)
+
+	_route_editor_card = UITheme.make_panel(Color("#0F172AE8"), 6, 8)
+	_route_editor_card.visible = false
+	routes_tab.add_child(_route_editor_card)
+
+	var ed_v := VBoxContainer.new()
+	ed_v.add_theme_constant_override("separation", 6)
+	_route_editor_card.add_child(ed_v)
+
+	var ed_hdr := HBoxContainer.new()
+	ed_hdr.add_theme_constant_override("separation", 6)
+	_ed_swatch = ColorRect.new()
+	_ed_swatch.custom_minimum_size = Vector2(12, 12)
+	_ed_swatch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	ed_hdr.add_child(_ed_swatch)
+
+	_ed_title = Label.new()
+	_ed_title.text = "Новый маршрут"
+	_ed_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ed_hdr.add_child(_ed_title)
+
+	var ed_cancel_b := Button.new()
+	ed_cancel_b.text = "Отмена"
+	ed_cancel_b.pressed.connect(_exit_route_editor)
+	ed_hdr.add_child(ed_cancel_b)
+	ed_v.add_child(ed_hdr)
+
+	var stops_scroll := ScrollContainer.new()
+	stops_scroll.custom_minimum_size = Vector2(0, 110)
+	ed_v.add_child(stops_scroll)
+
+	_ed_stops_vbox = VBoxContainer.new()
+	_ed_stops_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ed_stops_vbox.add_theme_constant_override("separation", 3)
+	stops_scroll.add_child(_ed_stops_vbox)
+
+	var ed_tools := HBoxContainer.new()
+	ed_tools.add_theme_constant_override("separation", 5)
+	var rev_b := Button.new()
+	rev_b.text = "Развернуть"
+	rev_b.pressed.connect(func():
+		if draft_route_nodes.size() >= 2:
+			draft_route_nodes.reverse()
+			_sync_draft_route_visuals()
+	)
+	ed_tools.add_child(rev_b)
+
+	var clr_b := Button.new()
+	clr_b.text = "Очистить"
+	clr_b.pressed.connect(func():
+		draft_route_nodes.clear()
+		_sync_draft_route_visuals()
+	)
+	ed_tools.add_child(clr_b)
+
+	_ed_bridge_btn = Button.new()
+	_ed_bridge_btn.text = "Соединить"
+	_ed_bridge_btn.visible = false
+	_ed_bridge_btn.pressed.connect(_auto_bridge_draft_stops)
+	ed_tools.add_child(_ed_bridge_btn)
+	ed_v.add_child(ed_tools)
+
+	_ed_auto_assign_chk = CheckBox.new()
+	_ed_auto_assign_chk.text = "Сразу назначить свободную машину"
+	_ed_auto_assign_chk.button_pressed = true
+	ed_v.add_child(_ed_auto_assign_chk)
+
+	_ed_status_lbl = Label.new()
+	_ed_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ed_status_lbl.add_theme_font_size_override("font_size", 11)
+	ed_v.add_child(_ed_status_lbl)
+
+	var ed_actions := HBoxContainer.new()
+	ed_actions.add_theme_constant_override("separation", 6)
+	_ed_save_btn = Button.new()
+	_ed_save_btn.text = "Создать"
+	_ed_save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UITheme.style_primary_button(_ed_save_btn, Color("#059669"))
+	_ed_save_btn.pressed.connect(_on_save_route_pressed)
+	ed_actions.add_child(_ed_save_btn)
+
+	_ed_delete_btn = Button.new()
+	_ed_delete_btn.text = "Удалить"
+	_ed_delete_btn.visible = false
+	UITheme.style_primary_button(_ed_delete_btn, Color("#B91C1C"))
+	_ed_delete_btn.pressed.connect(func():
+		if editing_route_id != -1:
+			_on_delete_route_pressed(editing_route_id)
+	)
+	ed_actions.add_child(_ed_delete_btn)
+	ed_v.add_child(ed_actions)
 
 	var rt_scroll := ScrollContainer.new()
 	rt_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -904,19 +1241,29 @@ func _build_ui() -> void:
 	bot_h.add_child(_route_action_bar)
 
 	var save_rt := Button.new()
-	save_rt.text = "Сохранить маршрут"
+	save_rt.text = "Сохранить"
 	UITheme.style_primary_button(save_rt, Color("#059669"))
 	save_rt.pressed.connect(_on_save_route_pressed)
 	_route_action_bar.add_child(save_rt)
 
-	var clear_rt := Button.new()
-	clear_rt.text = "Очистить"
-	clear_rt.pressed.connect(func():
-		draft_route_nodes.clear()
-		map_view.draft_route_nodes.clear()
-		_update_bottom_hint()
-		map_view.queue_redraw()
+	var undo_rt := Button.new()
+	undo_rt.text = "Шаг назад"
+	undo_rt.pressed.connect(_pop_last_draft_stop)
+	_route_action_bar.add_child(undo_rt)
+
+	_bottom_delete_rt_btn = Button.new()
+	_bottom_delete_rt_btn.text = "Удалить"
+	_bottom_delete_rt_btn.visible = false
+	UITheme.style_primary_button(_bottom_delete_rt_btn, Color("#B91C1C"))
+	_bottom_delete_rt_btn.pressed.connect(func():
+		if editing_route_id != -1:
+			_on_delete_route_pressed(editing_route_id)
 	)
+	_route_action_bar.add_child(_bottom_delete_rt_btn)
+
+	var clear_rt := Button.new()
+	clear_rt.text = "Отмена"
+	clear_rt.pressed.connect(_exit_route_editor)
 	_route_action_bar.add_child(clear_rt)
 
 	# 5. Toast Banner

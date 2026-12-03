@@ -73,6 +73,34 @@ func update_route(route_id: int, new_node_ids: Array[int], network: NetworkModel
 	return {"ok": true, "error": "", "route": rt}
 
 
+func delete_route(route_id: int) -> Dictionary:
+	if not routes.has(route_id):
+		return {"ok": false, "error": "Маршрут не найден."}
+	var rt: SimTypes.RouteData = routes[route_id]
+	var affected_vehicles: Array[int] = rt.vehicle_ids.duplicate()
+	var rt_name := rt.name
+	routes.erase(route_id)
+	return {
+		"ok": true,
+		"error": "",
+		"route_name": rt_name,
+		"vehicle_ids": affected_vehicles,
+	}
+
+
+func find_active_road_path(from_node_id: int, to_node_id: int, network: NetworkModel) -> Array[int]:
+	if from_node_id == to_node_id:
+		return [from_node_id]
+	var w_adj := network.build_full_active_weighted_adj()
+	var res := DijkstraPathfinder.shortest_path(w_adj, from_node_id, to_node_id)
+	if not bool(res["found"]):
+		return []
+	var out: Array[int] = []
+	for nid in res["nodes"]:
+		out.append(int(nid))
+	return out
+
+
 func get_route(route_id: int) -> SimTypes.RouteData:
 	return routes.get(route_id, null)
 

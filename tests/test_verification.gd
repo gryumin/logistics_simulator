@@ -606,3 +606,51 @@ func test_18_comparative_s1_vs_s2_experiment() -> void:
 		var ci_c: Dictionary = lvl["ci_collapse_h"]
 		_check(int(ci_c["n"]) == 3, "3 paired seeds evaluated")
 		_check(is_finite(float(ci_c["mean"])) and is_finite(float(ci_c["low"])) and is_finite(float(ci_c["high"])), "CI finite")
+
+
+func test_19_route_deletion_and_live_edit_continuity() -> void:
+	var p := _make_flat_params(16.0, 8.0, 1.0)
+	p.dwell_steps = 1
+	var t := _flat_terrain(p, 0.42)
+	var nodes: Array[SimTypes.NodeData] = [
+		_make_node(0, Vector2(2.0, 4.0)),
+		_make_node(1, Vector2(7.0, 4.0)),
+		_make_node(2, Vector2(12.0, 4.0)),
+	]
+	var sim := SimulationController.new()
+	sim.setup_custom_world(p, t, [], nodes)
+	sim.build_road_cmd(0, 1)
+	sim.build_road_cmd(1, 2)
+	sim.create_route_cmd([0, 1])
+	var v := sim.vehicle_sys.create_vehicle(6)
+	sim.assign_vehicle_cmd(v.id, 1)
+	sim.start_active_phase()
+
+	# Edit approved route to extend to N2 while running
+	sim.cargo_sys.spawn_manual_cargo(0, 2, 0, sim.network, sim.route_mgr)
+	sim.step_simulation()
+	var upd := sim.update_route_cmd(1, [0, 1, 2])
+	_check(bool(upd["ok"]), "Approved route edit succeeds")
+	for _s in range(4):
+		sim.step_simulation()
+		_check(sim.stats.invariant_ok, "Invariant holds after route edit")
+	_check(sim.route_mgr.get_route(1).version == 2, "Route version bumped to 2")
+	_check(not sim.network.nodes[0].queue.is_empty() or not v.cargo.is_empty(), "Cargo present before deletion")
+
+	# Delete the route while truck is en route
+	var del_res := sim.delete_route_cmd(1)
+	_check(bool(del_res["ok"]), "Delete route command queues/succeeds")
+	for _s in range(25):
+		sim.step_simulation()
+		_check(sim.stats.invariant_ok, "Invariant (13) holds during and after route deletion")
+
+	_check(sim.route_mgr.get_route(1) == null, "Route removed from RouteManager")
+	_check(sim.network.roads.size() == 2, "Physical roads remain permanent after route deletion")
+	_check(v.state == SimTypes.VehicleState.IDLE_POOL and v.route_id == -1, "Vehicle returns cleanly to IDLE_POOL")
+	_check(v.cargo.is_empty(), "Vehicle unloaded all cargo cleanly before becoming idle")
+
+	# Replay consistency with delete_route in command log
+	var sim2 := SimulationController.new()
+	sim2.replay_command_log(p, sim.command_log, sim.step_count)
+	_check(sim2.route_mgr.get_route(1) == null, "Replay reproduces route deletion")
+	_check(sim2.cargo_sys.n_delivered == sim.cargo_sys.n_delivered, "Replay matches deliveries after delete")

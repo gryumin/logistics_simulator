@@ -24,6 +24,7 @@ const TABLE4_DESCRIPTIONS := {
 	"test_16_deterministic_replay_and_save_load": "16. Детерминированный повтор по зерну и журналу команд + сохранение/загрузка",
 	"test_17_long_session_memory_and_precision": "17. Длительная сессия: ограниченная память грузов, точность инварианта (13)",
 	"test_18_comparative_s1_vs_s2_experiment": "18. Интеграция модуля сравнительных экспериментов S1 vs S2",
+	"test_19_route_deletion_and_live_edit_continuity": "19. Редактирование утверждённого маршрута и его удаление с возвратом машин",
 }
 
 var _tabs: TabContainer
@@ -117,7 +118,7 @@ func _build_verification_tab() -> void:
 	bar.add_child(_verif_btn)
 
 	_verif_summary = Label.new()
-	_verif_summary.text = "Готово к запуску (18 тестов)."
+	_verif_summary.text = "Готово к запуску (19 тестов)."
 	_verif_summary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar.add_child(_verif_summary)
 
